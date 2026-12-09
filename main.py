@@ -1,15 +1,44 @@
 
-from flask import Flask, render_template_string, jsonify
+import os
+import hmac
+import time
 from threading import Lock
+
+from flask import (
+    Flask,
+    render_template_string,
+    jsonify,
+    request,
+    session,
+    redirect,
+    url_for
+)
 
 app = Flask(__name__)
 
+app.secret_key = os.environ.get("SECRET_KEY")
+PANEL_PASSWORD = os.environ.get("PANEL_PASSWORD")
+
+if not app.secret_key or not PANEL_PASSWORD:
+    raise RuntimeError(
+        "Добавь SECRET_KEY и PANEL_PASSWORD в Environment Variables"
+    )
+
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SECURE=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    PERMANENT_SESSION_LIFETIME=3600
+)
+
 state = {
     "connected": False,
-    "event_id": 0
+    "event_id": 0,
+    "updated_at": time.time()
 }
 
 lock = Lock()
+
 
 FRIEND_PAGE = """
 <!DOCTYPE html>
@@ -17,7 +46,7 @@ FRIEND_PAGE = """
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>System Terminal</title>
+<title>TikTok</title>
 
 <style>
 * { box-sizing:border-box; }
@@ -107,10 +136,6 @@ button {
     to {opacity:1;transform:translateY(0)}
 }
 
-.green {color:#00ff41}
-.white {color:#d8ffd8}
-.yellow {color:#d7ff00}
-
 .status {
     position:absolute;
     bottom:15px;
@@ -177,10 +202,9 @@ button {
 </div>
 
 <div id="terminal">
-
     <div class="header">
         <span>ROOT TERMINAL</span>
-        <span id="clock">SYSTEM ONLINE</span>
+        <span>SYSTEM ONLINE</span>
     </div>
 
     <div id="logs"></div>
@@ -190,7 +214,6 @@ button {
         MODE: VISUAL DEMONSTRATION<br>
         WAITING FOR COMMAND...
     </div>
-
 </div>
 
 <div id="screamer">
@@ -204,7 +227,8 @@ button {
     <button onclick="location.reload()">ЗАКРЫТЬ</button>
 </div>
 
-<audio id="scareSound" src="/static/screamer.mp3"
+<audio id="scareSound"
+       src="/static/screamer.mp3"
        preload="auto"></audio>
 
 <script>
@@ -239,8 +263,6 @@ function addLog(text) {
     while (logs.children.length > 45) {
         logs.removeChild(logs.firstChild);
     }
-
-    logs.scrollTop = logs.scrollHeight;
 }
 
 function startTerminal() {
@@ -251,7 +273,6 @@ function startTerminal() {
     document.getElementById("startPage").style.display = "none";
     document.getElementById("terminal").style.display = "block";
 
-    // Подготавливаем аудио после нажатия пользователя.
     const audio = document.getElementById("scareSound");
     audio.muted = true;
 
@@ -270,7 +291,6 @@ function startTerminal() {
 
     logTimer = setInterval(() => {
         if (finished) return;
-
         addLog(fakeLogs[i % fakeLogs.length]);
         i++;
     }, 1100);
@@ -312,9 +332,7 @@ function playScreamer() {
     audio.currentTime = 0;
     audio.muted = false;
 
-    audio.play().catch(() => {
-        console.log("Browser requires another sound interaction.");
-    });
+    audio.play().catch(() => {});
 
     setTimeout(() => {
         audio.pause();
@@ -332,13 +350,13 @@ setInterval(checkCommand, 500);
 </html>
 """
 
+
 CONTROL_PAGE = """
 <!DOCTYPE html>
 <html lang="ru">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-
 <title>Root Control</title>
 
 <style>
@@ -384,41 +402,38 @@ button:hover {
     background:#006b20;
 }
 
-.note {
-    color:#6cae6c;
-    font-size:12px;
+.logout {
+    display:block;
+    color:#00ff41;
     margin-top:20px;
 }
 </style>
 </head>
 
 <body>
-
 <div class="container">
+    <h1>ROOT CONTROL PANEL</h1>
+    <p>REMOTE VISUAL TERMINAL</p>
 
-<h1>ROOT CONTROL PANEL</h1>
+    <div id="status">STATUS: WAITING...</div>
 
-<p>REMOTE VISUAL TERMINAL</p>
+    <button onclick="launch()">
+        EXECUTE SCREAMER
+    </button>
 
-<div id="status">
-    STATUS: WAITING...
-</div>
-
-<button onclick="launch()">
-    EXECUTE SCREAMER
-</button>
-
-<p class="note">
-    CONTROL MODE: BROWSER DEMONSTRATION
-</p>
-
+    <a class="logout" href="/logout">LOGOUT</a>
 </div>
 
 <script>
-
 async function updateStatus() {
     try {
         const response = await fetch("/api/status");
+
+        if (response.status === 401) {
+            location.href = "/control";
+            return;
+        }
+
         const data = await response.json();
 
         document.getElementById("status").innerText =
@@ -452,11 +467,71 @@ async function launch() {
     }
 }
 
-setInterval(updateStatus,1000);
+setInterval(updateStatus, 1000);
 updateStatus();
-
 </script>
+</body>
+</html>
+"""
 
+
+LOGIN_PAGE = """
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Authorization</title>
+
+<style>
+body {
+    background:#000;
+    color:#00ff41;
+    font-family:Consolas,monospace;
+    display:flex;
+    justify-content:center;
+    align-items:center;
+    min-height:100vh;
+    margin:0;
+}
+
+form {
+    border:1px solid #00ff41;
+    padding:30px;
+    width:280px;
+}
+
+input, button {
+    box-sizing:border-box;
+    width:100%;
+    padding:13px;
+    margin-top:15px;
+    background:#050b05;
+    border:1px solid #00ff41;
+    color:#00ff41;
+}
+
+button {
+    cursor:pointer;
+}
+</style>
+</head>
+
+<body>
+<form method="POST">
+    <h2>ROOT LOGIN</h2>
+
+    <input type="password"
+           name="password"
+           placeholder="Enter password"
+           required>
+
+    <button type="submit">AUTHORIZE</button>
+
+    {% if error %}
+    <p>ACCESS DENIED</p>
+    {% endif %}
+</form>
 </body>
 </html>
 """
@@ -467,31 +542,60 @@ def home():
     return render_template_string(FRIEND_PAGE)
 
 
-@app.route("/control")
+@app.route("/control", methods=["GET", "POST"])
 def control():
-    return render_template_string(CONTROL_PAGE)
+    if session.get("authorized"):
+        return render_template_string(CONTROL_PAGE)
+
+    if request.method == "POST":
+        password = request.form.get("password", "")
+
+        if hmac.compare_digest(password, PANEL_PASSWORD):
+            session["authorized"] = True
+            session.permanent = True
+            return redirect(url_for("control"))
+
+        return render_template_string(LOGIN_PAGE, error=True)
+
+    return render_template_string(LOGIN_PAGE, error=False)
+
+
+@app.route("/logout")
+def logout():
+    session.clear()
+    return redirect(url_for("control"))
 
 
 @app.route("/api/connect", methods=["POST"])
 def connect():
     with lock:
         state["connected"] = True
+        state["updated_at"] = time.time()
 
     return jsonify({"success": True})
 
 
 @app.route("/api/status")
 def status():
+    if not session.get("authorized"):
+        return jsonify({"error": "Unauthorized"}), 401
+
     with lock:
-        return jsonify(state.copy())
+        return jsonify({
+            "connected": state["connected"],
+            "event_id": state["event_id"]
+        })
 
 
 @app.route("/api/screamer", methods=["POST"])
 def screamer():
+    if not session.get("authorized"):
+        return jsonify({"error": "Unauthorized"}), 401
+
     with lock:
         if not state["connected"]:
             return jsonify({
-                "error": "Страница друга еще не подключена"
+                "error": "Страница еще не подключена"
             }), 400
 
         state["event_id"] += 1
@@ -500,13 +604,5 @@ def screamer():
 
 
 if __name__ == "__main__":
-
     print("ROOT TERMINAL STARTED")
-    print("Friend: http://127.0.0.1:5000")
-    print("Control: http://127.0.0.1:5000/control")
-
-    app.run(
-        host="0.0.0.0",
-        port=5000,
-        debug=False
-    )
+    app.run(host="0.0.0.0", port=5000, debug=False)
